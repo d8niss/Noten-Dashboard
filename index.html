@@ -69,6 +69,7 @@ header{position:sticky;top:0;z-index:5;background:var(--bg);padding-top:env(safe
 .summary{display:flex;align-items:baseline;gap:12px;padding:14px 0 18px;flex-wrap:wrap}
 .summary .big{font-size:36px;font-weight:700;letter-spacing:-.03em;line-height:1}
 .summary .big.none{color:var(--line2)}
+.summary .pts{font-size:13px;font-weight:700;color:var(--text);margin-left:-6px}
 
 /* Fächer */
 .subject{border-top:1px solid var(--line2)}
@@ -129,6 +130,12 @@ select.input{padding-right:32px;background-image:url("data:image/svg+xml,%3Csvg 
 .sw:checked{background:var(--accent)}
 .sw:checked::after{transform:translateX(18px)}
 :root[data-theme="dark"] .sw:checked::after{background:#121212}
+.wfield{margin:-6px 0 16px}
+.wfield .wlink{font-size:13px;color:var(--muted);padding:2px 0}
+.wfield .wlink b{font-weight:600;color:var(--text);border-bottom:1px dashed var(--line2)}
+.wfield .wrow{display:none}
+.wfield.on .wrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px}
+.wrow .input.w{margin:0}
 .seg{display:inline-flex;background:var(--line);border-radius:8px;padding:2px;gap:2px}
 .seg button{padding:5px 11px;border-radius:6px;font-size:13px;color:var(--muted);min-width:34px}
 .seg button.on{background:var(--surface);color:var(--text);font-weight:600}
@@ -201,13 +208,13 @@ const CLOSE='<button class="icon-btn" data-action="close" aria-label="Schließen
 
 /* ─────────────── Datenmodell ─────────────── */
 function newGroup(name,weight){return{id:uid(),name:name,weight:weight};}
-function newSubject(name){return{id:uid(),name:name,abi:false,countsInAbi:true,abiExam:null,abiOral:null,abiOralOn:false,weightMode:'percent',groups:[newGroup('Schriftlich',50),newGroup('Mündlich',50)],grades:[]};}
+function newSubject(name){return{id:uid(),name:name,abi:false,countsInAvg:true,countsInAbi:true,abiExam:null,abiOral:null,abiOralOn:false,weightMode:'percent',groups:[newGroup('Schriftlich',50),newGroup('Mündlich',50)],grades:[]};}
 function newYear(name){return{id:uid(),name:name,subjects:[]};}
 function copySubjects(year){
   return year.subjects.map(s=>{
     const map={};
     const groups=s.groups.map(g=>{const ng=newGroup(g.name,g.weight);map[g.id]=ng.id;return ng;});
-    return{id:uid(),name:s.name,abi:s.abi,countsInAbi:s.countsInAbi,abiExam:null,abiOral:null,abiOralOn:false,weightMode:s.weightMode,groups:groups,grades:[]};
+    return{id:uid(),name:s.name,abi:s.abi,countsInAvg:s.countsInAvg,countsInAbi:s.countsInAbi,abiExam:null,abiOral:null,abiOralOn:false,weightMode:s.weightMode,groups:groups,grades:[]};
   });
 }
 function defaultYearName(){const d=new Date();const y=d.getMonth()>=7?d.getFullYear():d.getFullYear()-1;return y+'/'+String(y+1).slice(2);}
@@ -235,9 +242,10 @@ function normalize(raw){
         const v=gradeNum(g&&g.value);
         if(v===null||!gids.has(String(g.groupId)))throw new Error('Eine Note in „'+s.name+'“ ist ungültig (Wert oder Gruppe).');
         const ts=num(g.ts);
-        return{id:String(g.id||uid()),groupId:String(g.groupId),half:g.half===2?2:1,value:v,label:typeof g.label==='string'?g.label:'',ts:ts===null?Date.now():ts};
+        const gw=num(g.weight);
+        return{id:String(g.id||uid()),groupId:String(g.groupId),half:g.half===2?2:1,value:v,weight:(gw===null||gw<=0)?1:Math.round(gw*10)/10,label:typeof g.label==='string'?g.label:'',ts:ts===null?Date.now():ts};
       });
-      return{id:String(s.id||uid()),name:s.name,abi:!!s.abi,countsInAbi:s.countsInAbi!==false,abiExam:gradeNum(s.abiExam),abiOral:gradeNum(s.abiOral),abiOralOn:!!s.abiOralOn,weightMode:s.weightMode==='factor'?'factor':'percent',groups:groups,grades:grades};
+      return{id:String(s.id||uid()),name:s.name,abi:!!s.abi,countsInAvg:s.countsInAvg!==false,countsInAbi:s.countsInAbi!==false,abiExam:gradeNum(s.abiExam),abiOral:gradeNum(s.abiOral),abiOralOn:!!s.abiOralOn,weightMode:s.weightMode==='factor'?'factor':'percent',groups:groups,grades:grades};
     });
     return{id:String(y.id||uid()),name:(typeof y.name==='string'&&y.name)?y.name:'Schuljahr '+(i+1),subjects:subjects};
   });
@@ -272,13 +280,17 @@ const findSubject=id=>activeYear().subjects.find(s=>s.id===id);
 /* ─────────────── Berechnung ─────────────── */
 function gradesFor(sub,groupId,half){return sub.grades.filter(g=>g.groupId===groupId&&(half===2||g.half===1));}
 function avg(arr){return arr.length?arr.reduce((a,b)=>a+b,0)/arr.length:null;}
-function groupAvg(sub,groupId,half){return avg(gradesFor(sub,groupId,half).map(g=>g.value));}
+const gw=g=>(typeof g.weight==='number'&&g.weight>0)?g.weight:1; /* Gewicht einer einzelnen Note in ihrer Gruppe */
+function wavg(pairs){ /* [{v,w}] */
+  let sw=0,s=0;pairs.forEach(p=>{if(!(p.w>0))return;sw+=p.w;s+=p.w*p.v;});return sw?s/sw:null;
+}
+function groupAvg(sub,groupId,half){return wavg(gradesFor(sub,groupId,half).map(g=>({v:g.value,w:gw(g)})));}
 function weighted(pairs){ /* [{a,w}] – nur Gruppen mit Noten und Gewicht > 0 */
   let sw=0,s=0;pairs.forEach(p=>{if(p.a===null||!(p.w>0))return;sw+=p.w;s+=p.w*p.a;});return sw?s/sw:null;
 }
 function subjectExact(sub,half){return weighted(sub.groups.map(g=>({a:groupAvg(sub,g.id,half),w:g.weight})));}
 function roundGrade(x){return x===null?null:Math.round(x+1e-9);} /* kaufmännisch, x,5 → aufrunden */
-function overallAvg(year,half){return avg(year.subjects.map(s=>roundGrade(subjectExact(s,half))).filter(v=>v!==null));}
+function overallAvg(year,half){return avg(year.subjects.filter(s=>s.countsInAvg!==false).map(s=>roundGrade(subjectExact(s,half))).filter(v=>v!==null));}
 
 function abiCalc(sub){
   const anm=roundGrade(subjectExact(sub,2));
@@ -293,13 +305,21 @@ function abiCalc(sub){
 }
 function abiExact(sub){return sub.abi?abiCalc(sub).exact:subjectExact(sub,2);}
 function abiValue(sub){return roundGrade(abiExact(sub));}
+/* Umrechnung Abitur-Durchschnitt → Punkte der 900er-Skala (1,0 … 4,0 in Schritten von 0,1) */
+const ABI_POINTS=[862,814,796,778,760,742,724,706,688,670,652,634,616,598,580,562,544,526,508,490,472,454,436,418,400,382,364,346,328,310,300];
+function abiPoints(av){
+  if(av===null)return null;
+  const i=Math.round((av-1)*10);
+  return(i>=0&&i<ABI_POINTS.length)?ABI_POINTS[i]:null;
+}
 function abiAvg(year){return avg(year.subjects.filter(s=>s.countsInAbi).map(abiValue).filter(v=>v!==null));}
 
 /* „Welche Note brauche ich?“ – simuliert eine zusätzliche Note x in Gruppe gid */
-function neededGrade(sub,gid,half,target){
+function neededGrade(sub,gid,half,target,nw){
+  const w=(nw>0)?nw:1;
   const exactWith=x=>weighted(sub.groups.map(g=>{
-    const vals=gradesFor(sub,g.id,half).map(gr=>gr.value);if(g.id===gid)vals.push(x);
-    return{a:avg(vals),w:g.weight};
+    const vals=gradesFor(sub,g.id,half).map(gr=>({v:gr.value,w:gw(gr)}));if(g.id===gid)vals.push({v:x,w:w});
+    return{a:wavg(vals),w:g.weight};
   }));
   const ok=x=>{const e=exactWith(x);return e!==null&&roundGrade(e)<=target;};
   if(!ok(1))return{status:'impossible',exact:exactWith(1)};
@@ -332,6 +352,7 @@ const fmtW=w=>de(Math.round(w*10)/10);
 const hue=g=>Math.round(130*(1-(Math.min(6,Math.max(1,g))-1)/5));
 const gradeSpan=(v,cls)=>v===null?'<span class="'+(cls||'grade')+' none">–</span>':'<span class="'+(cls||'grade')+'" style="--h:'+hue(v)+'">'+fmtG(v)+'</span>';
 const weightLabel=(s,g)=>s.weightMode==='percent'?fmtW(g.weight)+' %':fmtW(g.weight)+'-fach';
+const gradeWeightLabel=g=>fmtW(gw(g))+'-fach';
 const halfName=h=>h===1?'1. Halbjahr':'2. Halbjahr';
 function frac(w,sw){const k=w+'/'+sw;return{'1/1':'voll','1/2':'½','1/3':'⅓','2/3':'⅔'}[k]||k;}
 function parseGrade(str){ /* null = leer, NaN = ungültig */
@@ -376,21 +397,21 @@ function renderHalf(year,half){
 function renderSubject(s,half){
   const ex=subjectExact(s,half),r=roundGrade(ex);
   return'<section class="subject"><button class="row" data-action="open" data-id="'+s.id+'">'+
-    '<span class="name">'+esc(s.name)+(s.abi?'<span class="tag">Abi</span>':'')+'</span>'+
+    '<span class="name">'+esc(s.name)+(s.abi?'<span class="tag">Abi</span>':'')+(s.countsInAvg===false?'<span class="tag">zählt nicht</span>':'')+'</span>'+
     '<span class="exact">'+(ex===null?'keine Noten':fmt2(ex))+'</span>'+gradeSpan(r)+CHEV+'</button></section>';
 }
 /* Fachseite: ein Fach füllt den Bildschirm */
 function renderSubjectPage(s,half){
   const ex=subjectExact(s,half),r=roundGrade(ex);
   let h='<div class="fachkopf">'+gradeSpan(r,'grade xl')+'<span class="muted">'+
-    (ex===null?'noch keine Noten eingetragen':'Fachnote · exakt '+fmt2(ex))+(half===2?'<br>kumulativ mit dem 1. Halbjahr':'')+'</span></div>';
+    (ex===null?'noch keine Noten eingetragen':'Fachnote · exakt '+fmt2(ex))+(half===2?'<br>kumulativ mit dem 1. Halbjahr':'')+(s.countsInAvg===false?'<br>zählt nicht im Durchschnitt':'')+'</span></div>';
   if(!s.groups.length)h+='<p class="note">Keine Notengruppen – unter „Fach einrichten“ anlegen.</p>';
   s.groups.forEach(g=>{
     const gs=gradesFor(s,g.id,half).sort((a,b)=>a.half-b.half||a.ts-b.ts),a=groupAvg(s,g.id,half);
     h+='<div class="group"><div class="ghead"><b>'+esc(g.name)+'</b><span>'+weightLabel(s,g)+(a===null?'':' · Ø '+fmt2(a))+'</span></div>';
     h+=gs.map(gr=>{const prev=half===2&&gr.half===1;
       return'<button class="nz'+(prev?' alt':'')+'" data-action="edit-grade" data-id="'+s.id+'" data-grade="'+gr.id+'">'+
-        '<span class="lbl">'+(gr.label?esc(gr.label):'<span class="muted">Ohne Bezeichnung</span>')+(prev?'<span class="hj">1. HJ</span>':'')+'</span>'+
+        '<span class="lbl">'+(gr.label?esc(gr.label):'<span class="muted">Ohne Bezeichnung</span>')+(prev?'<span class="hj">1. HJ</span>':'')+(gw(gr)!==1?'<span class="hj">'+gradeWeightLabel(gr)+'</span>':'')+'</span>'+
         '<span class="val" style="--h:'+hue(gr.value)+'">'+fmtG(gr.value)+'</span></button>';}).join('');
     if(!gs.length)h+='<span class="leer">Noch keine Noten</span>';
     h+='<button class="neu" data-action="add-grade" data-id="'+s.id+'" data-group="'+g.id+'">+ Note</button></div>';
@@ -400,7 +421,8 @@ function renderSubjectPage(s,half){
 }
 function renderAbi(year){
   const subs=sortedSubjects(year,'abi'),av=abiAvg(year);
-  let h='<div class="summary"><span class="big'+(av===null?' none':'')+'">'+(av===null?'Ø –':'Ø '+fmt1(av))+'</span><span class="muted">Abitur-Durchschnitt</span></div>';
+  const pts=abiPoints(av);
+  let h='<div class="summary"><span class="big'+(av===null?' none':'')+'">'+(av===null?'Ø –':'Ø '+fmt1(av))+'</span>'+(pts===null?'':'<span class="pts">'+pts+' Punkte</span>')+'<span class="muted">Abitur-Durchschnitt</span></div>';
   if(!subs.length)h+='<p class="empty">Noch keine Fächer in diesem Schuljahr.</p>';
   subs.forEach(s=>{
     const ex=abiExact(s),r=abiValue(s);
@@ -467,10 +489,14 @@ function sheetGrade(subId,groupId,gradeId){
   const gr=gradeId?s.grades.find(g=>g.id===gradeId):null;
   const g=s.groups.find(x=>x.id===(gr?gr.groupId:groupId));if(!g)return'';
   const half=gr?gr.half:(state.tab==='h2'?2:1);
+  const w0=gr?gw(gr):1;
   return head(gr?'Note bearbeiten':'Note eintragen')+'<p class="note">'+esc(s.name)+' · '+esc(g.name)+' · '+halfName(half)+'</p>'+
     '<form data-form="grade" data-id="'+s.id+'" data-group="'+g.id+'" data-grade="'+(gr?gr.id:'')+'" data-half="'+half+'">'+
     '<div class="field"><label>Note (1,0 bis 6,0)</label><input class="input big dec" name="value" inputmode="decimal" autocomplete="off" value="'+(gr?fmtG(gr.value):'')+'" autofocus></div>'+
     '<div class="field"><label>Bezeichnung (optional)</label><input class="input" name="label" autocomplete="off" placeholder="z. B. Klausur 1" value="'+esc(gr?gr.label:'')+'"></div>'+
+    '<div class="wfield'+(w0!==1?' on':'')+'"><button type="button" class="wlink" data-action="toggle-weight">Gewichtung <b data-wlabel>'+fmtW(w0)+'-fach</b></button>'+
+    '<div class="wrow"><span class="seg">'+[1,2,3].map(w=>'<button type="button" data-action="grade-weight" data-w="'+w+'" class="'+(w0===w?'on':'')+'">'+w+'×</button>').join('')+'</span>'+
+    '<input class="input w dec" name="weight" inputmode="decimal" autocomplete="off" value="'+fmtW(w0)+'" aria-label="Gewichtung in der Gruppe"><span class="unit">-fach</span></div></div>'+
     '<p class="msg-error" data-err></p>'+
     '<div class="sheet-foot"><button type="submit" class="btn primary">Speichern</button>'+(gr?'<button type="button" class="btn danger" data-action="delete-grade" data-id="'+s.id+'" data-grade="'+gr.id+'">Löschen</button>':'')+'</div></form>';
 }
@@ -487,6 +513,7 @@ function sheetSubject(id){
   h+=s.groups.map(g=>'<div class="list-item"><input class="input" data-bind="group.name" data-id="'+s.id+'" data-group="'+g.id+'" value="'+esc(g.name)+'" aria-label="Gruppenname"><input class="input w dec" inputmode="decimal" data-bind="group.weight" data-id="'+s.id+'" data-group="'+g.id+'" value="'+fmtW(g.weight)+'" aria-label="Gewichtung"><span class="unit">'+(s.weightMode==='percent'?'%':'-fach')+'</span><button class="btn sm danger" data-action="delete-group" data-id="'+s.id+'" data-group="'+g.id+'">Löschen</button></div>').join('');
   h+='<p class="note" data-weight-note style="margin:8px 0">'+weightNote(s)+' Beim Löschen einer Gruppe werden auch ihre Noten gelöscht.</p>';
   h+='<button class="btn sm" data-action="add-group" data-id="'+s.id+'">+ Gruppe</button></div>';
+  h+='<div class="abi-row"><span>Zählt im Durchschnitt<small>ausgeschaltet bleibt das Fach mit allen Noten sichtbar, fließt aber nicht in den Halbjahres-Durchschnitt ein</small></span><input type="checkbox" class="sw" data-bind="countsInAvg" data-id="'+s.id+'"'+(s.countsInAvg===false?'':' checked')+'></div>';
   h+='<div class="abi-row"><span>Abiturfach<small>mit Prüfungsnote im Abitur-Bereich</small></span><input type="checkbox" class="sw" data-bind="abi" data-id="'+s.id+'"'+(s.abi?' checked':'')+'></div>';
   h+='<div class="abi-row"><span>Zählt im Abitur-Durchschnitt</span><input type="checkbox" class="sw" data-bind="countsInAbi" data-id="'+s.id+'"'+(s.countsInAbi?' checked':'')+'></div>';
   h+='<div class="abi-row"><span>Position<small>bei Sortierung „Eigene Reihenfolge“</small></span><span class="ctl"><button class="btn sm" data-action="move-subject" data-id="'+s.id+'" data-dir="-1"'+(idx<=0?' disabled':'')+'>↑</button><button class="btn sm" data-action="move-subject" data-id="'+s.id+'" data-dir="1"'+(idx>=n-1?' disabled':'')+'>↓</button></span></div>';
@@ -496,17 +523,18 @@ function sheetSubject(id){
 function sheetCalc(id){
   const s=findSubject(id);if(!s)return'';
   const half=state.tab==='h2'?2:1,ex=subjectExact(s,half),r=roundGrade(ex);
-  if(!ui.calc||ui.calc.id!==id)ui.calc={id:id,half:half,group:(s.groups[0]||{}).id,target:r!==null?Math.min(5,r):2};
+  if(!ui.calc||ui.calc.id!==id)ui.calc={id:id,half:half,group:(s.groups[0]||{}).id,target:r!==null?Math.min(5,r):2,weight:1};
   let h=head('Welche Note brauche ich?')+'<p class="note">'+esc(s.name)+' · '+halfName(half)+(half===2?' (kumulativ)':'')+' · aktuell '+(ex===null?'keine Noten':fmt2(ex)+' → '+r)+'</p>';
   h+='<div class="field"><label>Zielnote (gerundete Fachnote)</label><span class="seg">'+[1,2,3,4,5].map(t=>'<button data-action="calc-target" data-target="'+t+'" class="'+(ui.calc.target===t?'on':'')+'">'+t+'</button>').join('')+'</span></div>';
   h+='<div class="field"><label>Die nächste Note kommt in</label><select class="input" data-bind="calcGroup">'+s.groups.map(g=>'<option value="'+g.id+'"'+(g.id===ui.calc.group?' selected':'')+'>'+esc(g.name)+' ('+weightLabel(s,g)+')</option>').join('')+'</select></div>';
+  h+='<div class="field"><label>Gewichtung dieser Note</label><span class="seg">'+[1,2,3].map(w=>'<button data-action="calc-weight" data-w="'+w+'" class="'+(ui.calc.weight===w?'on':'')+'">'+w+'-fach</button>').join('')+'</span></div>';
   h+='<div data-calc-result>'+calcResult(s)+'</div>';
   return h;
 }
 function calcResult(s){
   const c=ui.calc;const g=s.groups.find(x=>x.id===c.group);
   if(!g)return'<p class="note">Keine Notengruppe vorhanden.</p>';
-  const res=neededGrade(s,g.id,c.half,c.target);
+  const res=neededGrade(s,g.id,c.half,c.target,c.weight);
   if(res.status==='secured')return'<div class="result good">Bereits gesichert</div><p class="note">Selbst mit einer 6,0 in „'+esc(g.name)+'“ bliebe die Fachnote bei '+c.target+' ('+fmt2(res.exact)+').</p>';
   if(res.status==='impossible')return'<div class="result bad">Mit einer Note nicht mehr erreichbar</div><p class="note">Selbst mit einer 1,0 in „'+esc(g.name)+'“ läge die Fachnote bei '+fmt2(res.exact)+' → '+roundGrade(res.exact)+'.'+(g.weight>0?'':' Die Gruppe hat Gewichtung 0.')+'</p>';
   return'<div class="result grade" style="--h:'+hue(res.value)+'">mindestens '+fmtG(res.value)+'</div><p class="note">Mit einer '+fmtG(res.value)+' in „'+esc(g.name)+'“ läge die Fachnote bei '+fmt2(res.exact)+' → '+c.target+'. Jede bessere Note reicht ebenfalls.</p>';
@@ -580,6 +608,11 @@ const actions={
   'delete-grade':(d,el)=>arm(el,()=>{const s=findSubject(d.id);if(!s)return;s.grades=s.grades.filter(g=>g.id!==d.grade);commit();closeSheet();}),
   calc:d=>{ui.calc=null;openSheet(sheetCalc(d.id));},
   'calc-target':d=>{if(!ui.calc)return;ui.calc.target=Number(d.target);openSheet(sheetCalc(ui.calc.id));},
+  'calc-weight':d=>{if(!ui.calc)return;ui.calc.weight=Number(d.w);openSheet(sheetCalc(ui.calc.id));},
+  'toggle-weight':(d,el)=>{const f=el.closest('.wfield');if(f)f.classList.toggle('on');},
+  'grade-weight':(d,el)=>{const f=el.closest('form');if(!f)return;f.weight.value=fmtW(Number(d.w));
+    Array.from(el.parentNode.children).forEach(b=>b.classList.toggle('on',b===el));
+    syncWeight(el.closest('.wfield'));},
   close:()=>closeSheet()
 };
 
@@ -618,11 +651,23 @@ document.addEventListener('submit',e=>{
     if(v===null){err.textContent='Bitte eine Note eingeben.';return;}
     if(Number.isNaN(v)){err.textContent='Ungültig – erlaubt sind 1,0 bis 6,0 mit höchstens einer Nachkommastelle.';return;}
     const label=f.label.value.trim();
-    if(d.grade){const g=s.grades.find(x=>x.id===d.grade);if(g){g.value=v;g.label=label;}}
-    else s.grades.push({id:uid(),groupId:d.group,half:Number(d.half),value:v,label:label,ts:Date.now()});
+    const wRaw=f.weight?parseNum(f.weight.value):1;
+    const w=(wRaw===null||wRaw<=0)?1:Math.round(wRaw*10)/10;
+    if(d.grade){const g=s.grades.find(x=>x.id===d.grade);if(g){g.value=v;g.label=label;g.weight=w;}}
+    else s.grades.push({id:uid(),groupId:d.group,half:Number(d.half),value:v,weight:w,label:label,ts:Date.now()});
     commit();closeSheet();
   }
 });
+
+/* Gewichtungs-Knöpfe, Zahlenfeld und Beschriftung im Noten-Dialog in Einklang halten */
+function syncWeight(box){
+  if(!box)return;
+  const inp=box.querySelector('[name=weight]'),seg=box.querySelector('.seg'),lab=box.querySelector('[data-wlabel]');
+  if(!inp)return;
+  const v=parseNum(inp.value),w=(v===null||v<=0)?1:v;
+  if(seg)Array.from(seg.children).forEach(btn=>btn.classList.toggle('on',Number(btn.dataset.w)===w));
+  if(lab)lab.textContent=fmtW(w)+'-fach';
+}
 
 /* Live gebundene Felder */
 document.addEventListener('input',e=>{
@@ -632,6 +677,8 @@ document.addEventListener('input',e=>{
     const pos=dec.selectionStart;dec.value=dec.value.replace(/\./g,',');
     try{dec.setSelectionRange(pos,pos);}catch(err){}
   }
+  /* Gewichtungs-Knöpfe mit dem Zahlenfeld im Noten-Dialog in Einklang halten */
+  if(e.target.name==='weight')syncWeight(e.target.closest('.wfield'));
   const el=e.target.closest('[data-bind]');if(!el)return;
   const b=el.dataset.bind,s=findSubject(el.dataset.id);if(!s)return;
   if(b==='subject.name'){s.name=el.value.trim()||s.name;save();render();}
@@ -650,7 +697,7 @@ document.addEventListener('change',e=>{
   }else if(b==='abiExam'||b==='abiOral'){
     const v=parseGrade(el.value);if(Number.isNaN(v)){el.value=fmtG(s[b]);el.focus();return;}
     s[b]=v;commit();
-  }else if(b==='abiOralOn'||b==='countsInAbi'||b==='abi'){
+  }else if(b==='abiOralOn'||b==='countsInAbi'||b==='countsInAvg'||b==='abi'){
     s[b]=el.checked;commit();
   }
 });
@@ -683,9 +730,9 @@ function exportData(){
   deliverFile('noten-'+todayStamp()+'.json',json,'application/json');
 }
 function exportCsv(){
-  const rows=[['Schuljahr','Fach','Notengruppe','Gewichtung','Halbjahr','Note','Bezeichnung']];
+  const rows=[['Schuljahr','Fach','Zählt im Durchschnitt','Notengruppe','Gewichtung Gruppe','Halbjahr','Note','Gewichtung Note','Bezeichnung']];
   state.years.forEach(y=>y.subjects.forEach(s=>s.groups.forEach(g=>{
-    s.grades.filter(gr=>gr.groupId===g.id).sort((a,b)=>a.half-b.half||a.ts-b.ts).forEach(gr=>rows.push([y.name,s.name,g.name,weightLabel(s,g),gr.half+'. Halbjahr',fmtG(gr.value),gr.label]));
+    s.grades.filter(gr=>gr.groupId===g.id).sort((a,b)=>a.half-b.half||a.ts-b.ts).forEach(gr=>rows.push([y.name,s.name,s.countsInAvg===false?'nein':'ja',g.name,weightLabel(s,g),gr.half+'. Halbjahr',fmtG(gr.value),gradeWeightLabel(gr),gr.label]));
   })));
   const q=v=>'"'+String(v==null?'':v).replace(/"/g,'""')+'"';
   deliverFile('noten-'+todayStamp()+'.csv','﻿'+rows.map(r=>r.map(q).join(';')).join('\r\n'),'text/csv');
@@ -709,17 +756,17 @@ function exportReport(){
     h+='<table><tr><th>Fach</th><th class="n">1. Halbjahr</th><th class="n">2. Halbjahr (kumulativ)</th><th class="n">Abitur</th></tr>';
     y.subjects.forEach(s=>{
       const abi=s.abi?arrow(abiCalc(s).exact,abiCalc(s).rounded):'<span class="muted">–</span>';
-      h+='<tr><td>'+esc(s.name)+(s.abi?'<span class="tag">Abi</span>':'')+(s.countsInAbi?'':'<span class="tag">zählt nicht</span>')+'</td><td class="n">'+arrow(subjectExact(s,1),roundGrade(subjectExact(s,1)))+'</td><td class="n">'+arrow(subjectExact(s,2),roundGrade(subjectExact(s,2)))+'</td><td class="n">'+abi+'</td></tr>';
+      h+='<tr><td>'+esc(s.name)+(s.abi?'<span class="tag">Abi</span>':'')+(s.countsInAvg===false?'<span class="tag">nicht im Ø</span>':'')+(s.countsInAbi?'':'<span class="tag">zählt nicht</span>')+'</td><td class="n">'+arrow(subjectExact(s,1),roundGrade(subjectExact(s,1)))+'</td><td class="n">'+arrow(subjectExact(s,2),roundGrade(subjectExact(s,2)))+'</td><td class="n">'+abi+'</td></tr>';
     });
-    h+='<tr class="sum"><td>Durchschnitt</td><td class="n">'+fmt1(overallAvg(y,1))+'</td><td class="n">'+fmt1(overallAvg(y,2))+'</td><td class="n">'+fmt1(abiAvg(y))+'</td></tr></table>';
+    h+='<tr class="sum"><td>Durchschnitt</td><td class="n">'+fmt1(overallAvg(y,1))+'</td><td class="n">'+fmt1(overallAvg(y,2))+'</td><td class="n">'+fmt1(abiAvg(y))+(abiPoints(abiAvg(y))===null?'':' <span class="muted" style="font-weight:400">('+abiPoints(abiAvg(y))+' Punkte)</span>')+'</td></tr></table>';
     y.subjects.forEach(s=>{
-      h+='<h3>'+esc(s.name)+(s.abi?'<span class="tag">Abiturfach</span>':'')+(s.countsInAbi?'':'<span class="tag">zählt nicht im Abitur</span>')+'</h3>';
+      h+='<h3>'+esc(s.name)+(s.abi?'<span class="tag">Abiturfach</span>':'')+(s.countsInAvg===false?'<span class="tag">zählt nicht im Durchschnitt</span>':'')+(s.countsInAbi?'':'<span class="tag">zählt nicht im Abitur</span>')+'</h3>';
       if(!s.grades.length){h+='<p class="muted">Noch keine Noten.</p>';}
       else{
-        h+='<table><tr><th>Gruppe</th><th>Gewichtung</th><th>Halbjahr</th><th class="n">Note</th><th>Bezeichnung</th></tr>';
+        h+='<table><tr><th>Gruppe</th><th>Gewichtung</th><th>Halbjahr</th><th class="n">Note</th><th>Gewicht</th><th>Bezeichnung</th></tr>';
         s.groups.forEach(g=>{
           s.grades.filter(gr=>gr.groupId===g.id).sort((a,b)=>a.half-b.half||a.ts-b.ts).forEach(gr=>{
-            h+='<tr><td>'+esc(g.name)+'</td><td>'+weightLabel(s,g)+'</td><td>'+gr.half+'. HJ</td><td class="n"><b>'+fmtG(gr.value)+'</b></td><td>'+esc(gr.label)+'</td></tr>';
+            h+='<tr><td>'+esc(g.name)+'</td><td>'+weightLabel(s,g)+'</td><td>'+gr.half+'. HJ</td><td class="n"><b>'+fmtG(gr.value)+'</b></td><td>'+gradeWeightLabel(gr)+'</td><td>'+esc(gr.label)+'</td></tr>';
           });
         });
         h+='</table>';
